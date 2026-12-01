@@ -1,0 +1,8 @@
+node_modules
+dist
+coverage
+test
+docs
+original_requirement
+.env
+*.md

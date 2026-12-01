@@ -1,0 +1,1618 @@
+{
+  "info": {
+    "name": "Keyloop Service Scheduler",
+    "description": "End-to-end flow for the appointment booking API. Run the whole collection with the Collection Runner (in order), or click through the requests one by one.\n\nPrerequisite: `make start` (or `make start-obs` for Grafana logs) so the API runs on http://localhost:3000 with demo data.\n\nThe flow uses the Singapore dealership (Asia/Singapore, open Mon-Sat 08:00-18:00, one technician, one bay). The availability request finds the next local date with free slots automatically.\n\nCheck-in uses the real clock: it opens 60 minutes before the start time, so request \"5.4 Check-in\" may legitimately return CHECK_IN_TOO_EARLY. The console prints when it opens; re-send 5.4 and 5.5 after that time.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:3000"
+    },
+    {
+      "key": "dealershipId",
+      "value": "10000000-0000-4000-8000-000000000002",
+      "description": "Keyloop Motors Singapore"
+    },
+    {
+      "key": "londonDealershipId",
+      "value": "10000000-0000-4000-8000-000000000001"
+    },
+    {
+      "key": "serviceId",
+      "value": "30000000-0000-4000-8000-000000000003",
+      "description": "Oil change (SG), 60 min"
+    },
+    {
+      "key": "technicianId",
+      "value": "40000000-0000-4000-8000-000000000005",
+      "description": "Sam Singapore"
+    },
+    {
+      "key": "annaId",
+      "value": "60000000-0000-4000-8000-000000000001"
+    },
+    {
+      "key": "benId",
+      "value": "60000000-0000-4000-8000-000000000002"
+    },
+    {
+      "key": "annaBmw",
+      "value": "70000000-0000-4000-8000-000000000002",
+      "description": "Only Anna is associated"
+    },
+    {
+      "key": "sharedGolf",
+      "value": "70000000-0000-4000-8000-000000000001",
+      "description": "Associated with Anna and Ben"
+    }
+  ],
+  "event": [
+    {
+      "listen": "test",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "// Every error response follows {\"error\":{\"code\",\"message\"},\"correlationId\"}.",
+          "if (pm.response.code >= 400 && pm.response.headers.get('Content-Type')?.includes('json')) {",
+          "  pm.test('error envelope', () => pm.expect(pm.response.json()).to.have.nested.property('error.code'));",
+          "}"
+        ]
+      }
+    }
+  ],
+  "item": [
+    {
+      "name": "1. Setup",
+      "description": "Health check and tokens from the mocked identity provider (DEC-011).",
+      "item": [
+        {
+          "name": "1.1 Health",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/health",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "health"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Fresh run: forget values from a previous run.",
+                  "['searchDate', 'searchAttempts', 'slotStart', 'slotEnd', 'slot2Start', 'appointmentId', 'appointment2Id', 'checkedIn']",
+                  "  .forEach((k) => pm.collectionVariables.unset(k));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 ok', () => pm.expect(pm.response.json().status).to.eql('ok'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "1.2 Token: customer Anna",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/auth/dev-token",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "auth",
+                "dev-token"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"role\": \"customer\",\n  \"subjectId\": \"{{annaId}}\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 token issued', () => pm.response.to.have.status(200));",
+                  "pm.collectionVariables.set('annaToken', pm.response.json().accessToken);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "1.3 Token: customer Ben",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/auth/dev-token",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "auth",
+                "dev-token"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"role\": \"customer\",\n  \"subjectId\": \"{{benId}}\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 token issued', () => pm.response.to.have.status(200));",
+                  "pm.collectionVariables.set('benToken', pm.response.json().accessToken);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "1.4 Token: staff Singapore",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/auth/dev-token",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "auth",
+                "dev-token"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"role\": \"staff\",\n  \"subjectId\": \"80000000-0000-4000-8000-000000000001\",\n  \"dealershipId\": \"{{dealershipId}}\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 token issued', () => pm.response.to.have.status(200));",
+                  "pm.collectionVariables.set('staffToken', pm.response.json().accessToken);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "1.5 Token: staff London",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/auth/dev-token",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "auth",
+                "dev-token"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"role\": \"staff\",\n  \"subjectId\": \"80000000-0000-4000-8000-000000000002\",\n  \"dealershipId\": \"{{londonDealershipId}}\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 token issued', () => pm.response.to.have.status(200));",
+                  "pm.collectionVariables.set('staffLondonToken', pm.response.json().accessToken);"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "2. Browse",
+      "description": "Reference data the customer needs before booking.",
+      "item": [
+        {
+          "name": "2.1 List dealerships",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{annaToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/dealerships",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "dealerships"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 with both demo dealerships', () => { pm.response.to.have.status(200); pm.expect(pm.response.json().length).to.be.at.least(2); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "2.2 Services of the dealership",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{annaToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/dealerships/{{dealershipId}}/services",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "dealerships",
+                "{{dealershipId}}",
+                "services"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('offers the oil change', () => pm.expect(pm.response.json().map((s) => s.id)).to.include(pm.collectionVariables.get('serviceId')));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "2.3 Technicians qualified for the service",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{annaToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/dealerships/{{dealershipId}}/technicians?serviceId={{serviceId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "dealerships",
+                "{{dealershipId}}",
+                "technicians"
+              ],
+              "query": [
+                {
+                  "key": "serviceId",
+                  "value": "{{serviceId}}"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Sam is qualified', () => pm.expect(pm.response.json().map((t) => t.id)).to.include(pm.collectionVariables.get('technicianId')));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "2.4 My vehicles (Anna)",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{annaToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/me/vehicles",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "me",
+                "vehicles"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('BMW and Golf', () => pm.expect(pm.response.json().map((v) => v.id)).to.include.members([pm.collectionVariables.get('annaBmw'), pm.collectionVariables.get('sharedGolf')]));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "3. Availability",
+      "description": "Indicative slots (FR-006). Booking revalidates everything.",
+      "item": [
+        {
+          "name": "3.1 Find the next date with two free slots",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{annaToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/dealerships/{{dealershipId}}/availability?serviceId={{serviceId}}&date={{searchDate}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "dealerships",
+                "{{dealershipId}}",
+                "availability"
+              ],
+              "query": [
+                {
+                  "key": "serviceId",
+                  "value": "{{serviceId}}"
+                },
+                {
+                  "key": "date",
+                  "value": "{{searchDate}}"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (!pm.collectionVariables.get('searchDate')) {",
+                  "  // Today's date in Asia/Singapore (UTC+8, no DST).",
+                  "  pm.collectionVariables.set('searchDate', new Date(Date.now() + 8 * 3600e3).toISOString().slice(0, 10));",
+                  "  pm.collectionVariables.set('searchAttempts', 0);",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "const first = body.slots[0];",
+                  "const second = first && body.slots.find((s) => s.startAt >= first.endAt);",
+                  "const attempts = Number(pm.collectionVariables.get('searchAttempts') || 0);",
+                  "if (!second && attempts < 14) {",
+                  "  const next = new Date(body.date + 'T00:00:00Z');",
+                  "  next.setUTCDate(next.getUTCDate() + 1);",
+                  "  pm.collectionVariables.set('searchDate', next.toISOString().slice(0, 10));",
+                  "  pm.collectionVariables.set('searchAttempts', attempts + 1);",
+                  "  console.log('No two free slots on ' + body.date + ', trying the next day (in manual mode, click Send again).');",
+                  "  postman.setNextRequest(pm.info.requestName);",
+                  "} else {",
+                  "  pm.test('found two non-overlapping slots', () => pm.expect(second).to.be.an('object'));",
+                  "  pm.collectionVariables.set('slotStart', first.startAt);",
+                  "  pm.collectionVariables.set('slotEnd', first.endAt);",
+                  "  pm.collectionVariables.set('slot2Start', second.startAt);",
+                  "  console.log('Slot 1: ' + first.localStart + ' (' + first.startAt + '), slot 2 starts ' + second.startAt);",
+                  "}"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "4. Booking",
+      "description": "Happy path, conflicts and every validation layer (FR-007, BR-006..BR-012a).",
+      "item": [
+        {
+          "name": "4.1 Book an appointment (Anna, BMW)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{annaToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/appointments",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "appointments"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"dealershipId\": \"{{dealershipId}}\",\n  \"vehicleId\": \"{{annaBmw}}\",\n  \"serviceId\": \"{{serviceId}}\",\n  \"technicianId\": \"{{technicianId}}\",\n  \"startAt\": \"{{slotStart}}\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('201 Scheduled with an auto-assigned bay', () => {",
+                  "  pm.response.to.have.status(201);",
+                  "  const a = pm.response.json();",
+                  "  pm.expect(a.status).to.eql('Scheduled');",
+                  "  pm.expect(a.serviceBayId).to.be.a('string');",
+                  "  pm.expect(a.endAt).to.eql(new Date(pm.collectionVariables.get('slotEnd')).toISOString());",
+                  "  pm.collectionVariables.set('appointmentId', a.id);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "4.2 Same technician, same time -> 409",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{annaToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/appointments",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "appointments"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"dealershipId\": \"{{dealershipId}}\",\n  \"vehicleId\": \"{{sharedGolf}}\",\n  \"serviceId\": \"{{serviceId}}\",\n  \"technicianId\": \"{{technicianId}}\",\n  \"startAt\": \"{{slotStart}}\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('409 TECHNICIAN_UNAVAILABLE', () => {",
+                  "  pm.response.to.have.status(409);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.error.code).to.eql('TECHNICIAN_UNAVAILABLE');",
+                  "  pm.expect(body.correlationId, 'error body carries correlationId').to.be.a('string');",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "4.2b No technician chosen, nobody qualified is free -> 409",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{annaToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/appointments",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "appointments"
+              ]
+            },
+            "description": "Automatic assignment (BR-010a): Sam, the only oil technician, is already booked at slot 1.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"dealershipId\": \"{{dealershipId}}\",\n  \"vehicleId\": \"{{sharedGolf}}\",\n  \"serviceId\": \"{{serviceId}}\",\n  \"startAt\": \"{{slotStart}}\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('409 NO_TECHNICIAN_AVAILABLE', () => {",
+                  "  pm.response.to.have.status(409);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.error.code).to.eql('NO_TECHNICIAN_AVAILABLE');",
+                  "  pm.expect(body.correlationId, 'error body carries correlationId').to.be.a('string');",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "4.3 Availability no longer offers the booked slot",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{annaToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/dealerships/{{dealershipId}}/availability?serviceId={{serviceId}}&date={{searchDate}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "dealerships",
+                "{{dealershipId}}",
+                "availability"
+              ],
+              "query": [
+                {
+                  "key": "serviceId",
+                  "value": "{{serviceId}}"
+                },
+                {
+                  "key": "date",
+                  "value": "{{searchDate}}"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('booked slot is gone', () => pm.expect(pm.response.json().slots.map((s) => s.startAt)).to.not.include(pm.collectionVariables.get('slotStart')));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "4.4 Not on the 30-minute grid -> 422",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{annaToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/appointments",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "appointments"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"dealershipId\": \"{{dealershipId}}\",\n  \"vehicleId\": \"{{sharedGolf}}\",\n  \"serviceId\": \"{{serviceId}}\",\n  \"technicianId\": \"{{technicianId}}\",\n  \"startAt\": \"{{offGridStart}}\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.collectionVariables.set('offGridStart', new Date(new Date(pm.collectionVariables.get('slot2Start')).getTime() + 15 * 60e3).toISOString());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('422 START_TIME_NOT_ON_GRID', () => {",
+                  "  pm.response.to.have.status(422);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.error.code).to.eql('START_TIME_NOT_ON_GRID');",
+                  "  pm.expect(body.correlationId, 'error body carries correlationId').to.be.a('string');",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "4.5 Less than 1 hour ahead -> 422",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{annaToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/appointments",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "appointments"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"dealershipId\": \"{{dealershipId}}\",\n  \"vehicleId\": \"{{sharedGolf}}\",\n  \"serviceId\": \"{{serviceId}}\",\n  \"technicianId\": \"{{technicianId}}\",\n  \"startAt\": \"{{tooSoonStart}}\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Next 30-minute boundary that is still less than 60 minutes away.",
+                  "const step = 30 * 60e3;",
+                  "let t = Math.ceil(Date.now() / step) * step;",
+                  "if (t - Date.now() < 60e3) t += step;",
+                  "pm.collectionVariables.set('tooSoonStart', new Date(t).toISOString());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('422 LEAD_TIME_NOT_MET', () => {",
+                  "  pm.response.to.have.status(422);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.error.code).to.eql('LEAD_TIME_NOT_MET');",
+                  "  pm.expect(body.correlationId, 'error body carries correlationId').to.be.a('string');",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "4.6 Vehicle not associated with the customer -> 422",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{benToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/appointments",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "appointments"
+              ]
+            },
+            "description": "Ben books Anna's BMW.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"dealershipId\": \"{{dealershipId}}\",\n  \"vehicleId\": \"{{annaBmw}}\",\n  \"serviceId\": \"{{serviceId}}\",\n  \"technicianId\": \"{{technicianId}}\",\n  \"startAt\": \"{{slot2Start}}\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('422 VEHICLE_NOT_ASSOCIATED', () => {",
+                  "  pm.response.to.have.status(422);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.error.code).to.eql('VEHICLE_NOT_ASSOCIATED');",
+                  "  pm.expect(body.correlationId, 'error body carries correlationId').to.be.a('string');",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "4.7 Staff cannot book -> 403",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{staffToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/appointments",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "appointments"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"dealershipId\": \"{{dealershipId}}\",\n  \"vehicleId\": \"{{annaBmw}}\",\n  \"serviceId\": \"{{serviceId}}\",\n  \"technicianId\": \"{{technicianId}}\",\n  \"startAt\": \"{{slot2Start}}\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('403 FORBIDDEN', () => {",
+                  "  pm.response.to.have.status(403);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.error.code).to.eql('FORBIDDEN');",
+                  "  pm.expect(body.correlationId, 'error body carries correlationId').to.be.a('string');",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "4.8 No token -> 401",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/appointments",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "appointments"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"dealershipId\": \"{{dealershipId}}\",\n  \"vehicleId\": \"{{annaBmw}}\",\n  \"serviceId\": \"{{serviceId}}\",\n  \"technicianId\": \"{{technicianId}}\",\n  \"startAt\": \"{{slot2Start}}\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('401 UNAUTHENTICATED', () => {",
+                  "  pm.response.to.have.status(401);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.error.code).to.eql('UNAUTHENTICATED');",
+                  "  pm.expect(body.correlationId, 'error body carries correlationId').to.be.a('string');",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "4.9 Invalid body -> 400",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{annaToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/appointments",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "appointments"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"dealershipId\": \"{{dealershipId}}\",\n  \"vehicleId\": \"not-a-uuid\",\n  \"serviceId\": \"{{serviceId}}\",\n  \"technicianId\": \"{{technicianId}}\",\n  \"startAt\": \"2026-12-01T09:00:00\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('400 VALIDATION_FAILED', () => {",
+                  "  pm.response.to.have.status(400);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.error.code).to.eql('VALIDATION_FAILED');",
+                  "  pm.expect(body.correlationId, 'error body carries correlationId').to.be.a('string');",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "5. Lifecycle",
+      "description": "Scheduled -> Checked-in -> Completed, and Scheduled -> Cancelled (FR-008, BR-013a/b, BR-015).",
+      "item": [
+        {
+          "name": "5.1 Get appointment (booking customer)",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{annaToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/appointments/{{appointmentId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "appointments",
+                "{{appointmentId}}"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 Scheduled', () => { pm.response.to.have.status(200); pm.expect(pm.response.json().status).to.eql('Scheduled'); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "5.2 Another customer cannot read it -> 403",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{benToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/appointments/{{appointmentId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "appointments",
+                "{{appointmentId}}"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('403 FORBIDDEN', () => {",
+                  "  pm.response.to.have.status(403);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.error.code).to.eql('FORBIDDEN');",
+                  "  pm.expect(body.correlationId, 'error body carries correlationId').to.be.a('string');",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "5.3 Staff of another dealership cannot check in -> 403",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{staffLondonToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/appointments/{{appointmentId}}/check-in",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "appointments",
+                "{{appointmentId}}",
+                "check-in"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('403 FORBIDDEN', () => {",
+                  "  pm.response.to.have.status(403);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.error.code).to.eql('FORBIDDEN');",
+                  "  pm.expect(body.correlationId, 'error body carries correlationId').to.be.a('string');",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "5.4 Check-in (staff)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{staffToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/appointments/{{appointmentId}}/check-in",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "appointments",
+                "{{appointmentId}}",
+                "check-in"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const opensAt = new Date(new Date(pm.collectionVariables.get('slotStart')).getTime() - 60 * 60e3);",
+                  "if (pm.response.code === 200) {",
+                  "  pm.test('200 Checked-in', () => pm.expect(pm.response.json().status).to.eql('Checked-in'));",
+                  "  pm.collectionVariables.set('checkedIn', 'true');",
+                  "} else {",
+                  "  pm.test('422 CHECK_IN_TOO_EARLY (window opens 60 min before start)', () => {",
+                  "    pm.response.to.have.status(422);",
+                  "    pm.expect(pm.response.json().error.code).to.eql('CHECK_IN_TOO_EARLY');",
+                  "  });",
+                  "  pm.collectionVariables.set('checkedIn', 'false');",
+                  "  console.log('Check-in opens at ' + opensAt.toISOString() + ' (local time: ' + opensAt.toLocaleString() + '). Re-send 5.4 and 5.5 after that.');",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "5.5 Complete (staff)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{staffToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/appointments/{{appointmentId}}/complete",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "appointments",
+                "{{appointmentId}}",
+                "complete"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.collectionVariables.get('checkedIn') === 'true') {",
+                  "  pm.test('200 Completed', () => { pm.response.to.have.status(200); pm.expect(pm.response.json().status).to.eql('Completed'); });",
+                  "} else {",
+                  "",
+                  "pm.test('not checked in yet: 409 INVALID_STATUS_TRANSITION', () => {",
+                  "  pm.response.to.have.status(409);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.error.code).to.eql('INVALID_STATUS_TRANSITION');",
+                  "  pm.expect(body.correlationId, 'error body carries correlationId').to.be.a('string');",
+                  "});",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "5.6 Book slot 2 without choosing a technician (Anna, Golf)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{annaToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/appointments",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "appointments"
+              ]
+            },
+            "description": "No technicianId: the system assigns the least-loaded free qualified technician (BR-010a).",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"dealershipId\": \"{{dealershipId}}\",\n  \"vehicleId\": \"{{sharedGolf}}\",\n  \"serviceId\": \"{{serviceId}}\",\n  \"startAt\": \"{{slot2Start}}\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('201 Scheduled', () => pm.response.to.have.status(201));",
+                  "pm.test('technician assigned automatically', () => pm.expect(pm.response.json().technicianId).to.eql(pm.collectionVariables.get('technicianId')));",
+                  "pm.collectionVariables.set('appointment2Id', pm.response.json().id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "5.7 Cancel it (customer)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{annaToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/appointments/{{appointment2Id}}/cancel",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "appointments",
+                "{{appointment2Id}}",
+                "cancel"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 Cancelled', () => { pm.response.to.have.status(200); pm.expect(pm.response.json().status).to.eql('Cancelled'); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "5.8 Cancel again -> 409",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{annaToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/appointments/{{appointment2Id}}/cancel",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "appointments",
+                "{{appointment2Id}}",
+                "cancel"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('409 INVALID_STATUS_TRANSITION', () => {",
+                  "  pm.response.to.have.status(409);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.error.code).to.eql('INVALID_STATUS_TRANSITION');",
+                  "  pm.expect(body.correlationId, 'error body carries correlationId').to.be.a('string');",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "5.9 Check in a cancelled appointment -> 409",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{staffToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/appointments/{{appointment2Id}}/check-in",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "appointments",
+                "{{appointment2Id}}",
+                "check-in"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('409 INVALID_STATUS_TRANSITION', () => {",
+                  "  pm.response.to.have.status(409);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.error.code).to.eql('INVALID_STATUS_TRANSITION');",
+                  "  pm.expect(body.correlationId, 'error body carries correlationId').to.be.a('string');",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "5.10 Cancelled slot is free again (Ben books the shared Golf)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{benToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/appointments",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "appointments"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"dealershipId\": \"{{dealershipId}}\",\n  \"vehicleId\": \"{{sharedGolf}}\",\n  \"serviceId\": \"{{serviceId}}\",\n  \"technicianId\": \"{{technicianId}}\",\n  \"startAt\": \"{{slot2Start}}\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('201 Scheduled', () => pm.response.to.have.status(201));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "5.11 Service history of the BMW (Anna)",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{annaToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/vehicles/{{annaBmw}}/service-history",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "vehicles",
+                "{{annaBmw}}",
+                "service-history"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('contains the first appointment', () => pm.expect(pm.response.json().map((a) => a.id)).to.include(pm.collectionVariables.get('appointmentId')));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "5.12 Service history of a vehicle that is not yours -> 403",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{benToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/vehicles/{{annaBmw}}/service-history",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "vehicles",
+                "{{annaBmw}}",
+                "service-history"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('403 FORBIDDEN', () => {",
+                  "  pm.response.to.have.status(403);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.error.code).to.eql('FORBIDDEN');",
+                  "  pm.expect(body.correlationId, 'error body carries correlationId').to.be.a('string');",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "6. Vehicles",
+      "description": "Register a vehicle; a known VIN links the existing vehicle instead of duplicating it.",
+      "item": [
+        {
+          "name": "6.1 Register a new vehicle (Ben)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{benToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/me/vehicles",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "me",
+                "vehicles"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"vin\": \"{{newVin}}\",\n  \"make\": \"Ford\",\n  \"model\": \"Ranger\",\n  \"modelYear\": 2023\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const chars = 'ABCDEFGHJKLMNPRSTUVWXYZ0123456789';",
+                  "let vin = '';",
+                  "for (let i = 0; i < 17; i++) vin += chars[Math.floor(Math.random() * chars.length)];",
+                  "pm.collectionVariables.set('newVin', vin);"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('201 created', () => pm.response.to.have.status(201));",
+                  "pm.collectionVariables.set('newVehicleId', pm.response.json().id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "6.2 Same VIN for Anna links the same vehicle",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{annaToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/me/vehicles",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "me",
+                "vehicles"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"vin\": \"{{newVin}}\",\n  \"make\": \"Ford\",\n  \"model\": \"Ranger\",\n  \"modelYear\": 2023\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('same vehicle id', () => { pm.response.to.have.status(201); pm.expect(pm.response.json().id).to.eql(pm.collectionVariables.get('newVehicleId')); });"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "7. Observability",
+      "description": "Correlation IDs and Prometheus metrics.",
+      "item": [
+        {
+          "name": "7.1 Request with your own correlation ID",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "x-correlation-id",
+                "value": "{{correlationId}}"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{annaToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/dealerships",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "dealerships"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.collectionVariables.set('correlationId', 'postman-' + Date.now());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('correlation ID echoed back', () => pm.expect(pm.response.headers.get('x-correlation-id')).to.eql(pm.collectionVariables.get('correlationId')));",
+                  "console.log('Search Grafana (http://localhost:3001) for: ' + pm.collectionVariables.get('correlationId'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "7.2 Prometheus metrics",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/metrics",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "metrics"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('booking metrics exposed', () => pm.expect(pm.response.text()).to.include('booking_attempts_total'));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

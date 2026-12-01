@@ -1,0 +1,105 @@
+services:
+  api:
+    build: .
+    ports:
+      - "3000:3000"
+    environment:
+      DATABASE_URL: postgres://keyloop:keyloop@postgres:5432/keyloop
+      REDIS_URL: redis://redis:6379
+      JWT_SECRET: ${JWT_SECRET:-local-dev-only-secret-change-me}
+      AUTH_DEV_TOKENS_ENABLED: "true"
+      # Set to false to see PostgreSQL alone stop double bookings (DEC-007): SLOT_LOCKS_ENABLED=false make start
+      SLOT_LOCKS_ENABLED: ${SLOT_LOCKS_ENABLED:-true}
+      # Rate limiting (DEC-015). Set RATE_LIMIT_ENABLED=false to watch the Redis/PostgreSQL layers in `make race`.
+      RATE_LIMIT_ENABLED: ${RATE_LIMIT_ENABLED:-true}
+      RATE_LIMIT_MAX: ${RATE_LIMIT_MAX:-300}
+      BOOKING_RATE_LIMIT_MAX: ${BOOKING_RATE_LIMIT_MAX:-20}
+      RUN_MIGRATIONS: "true"
+      LOG_LEVEL: info
+      OTEL_ENABLED: ${OTEL_ENABLED:-false}
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: keyloop
+      POSTGRES_PASSWORD: keyloop
+      POSTGRES_DB: keyloop
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U keyloop -d keyloop"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+  # Optional observability stack (DEC-014): `make start-obs`, or
+  # OTEL_ENABLED=true docker compose --profile observability up -d
+  jaeger:
+    image: jaegertracing/all-in-one:1.62.0
+    profiles: ["observability"]
+    ports:
+      - "16686:16686"
+      - "4318:4318"
+
+  loki:
+    image: grafana/loki:3.4.2
+    profiles: ["observability"]
+    command: -config.file=/etc/loki/local-config.yaml
+    ports:
+      - "3100:3100"
+    volumes:
+      - lokidata:/loki
+
+  alloy:
+    image: grafana/alloy:v1.7.1
+    profiles: ["observability"]
+    command: run --server.http.listen-addr=0.0.0.0:12345 --storage.path=/var/lib/alloy/data /etc/alloy/config.alloy
+    volumes:
+      - ./observability/alloy/config.alloy:/etc/alloy/config.alloy:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    # Start last: containers created in the same instant as Alloy were not tailed until it restarted.
+    depends_on:
+      - loki
+      - api
+      - grafana
+
+  grafana:
+    image: grafana/grafana:11.5.2
+    profiles: ["observability"]
+    ports:
+      - "3001:3000"
+    environment:
+      # Local-only convenience: no login screen. Never use these settings in a shared environment.
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/keyloop-api-logs.json
+    volumes:
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafanadata:/var/lib/grafana
+    depends_on:
+      - loki
+
+volumes:
+  pgdata:
+  lokidata:
+  grafanadata:

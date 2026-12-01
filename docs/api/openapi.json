@@ -1,0 +1,523 @@
+{
+  "openapi": "3.0.0",
+  "paths": {
+    "/auth/dev-token": {
+      "post": {
+        "operationId": "AuthController_issue",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DevTokenRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "summary": "Development only: issue a signed token (mocked identity provider, DEC-011)",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/dealerships": {
+      "get": {
+        "operationId": "DealershipsController_list",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "List dealerships",
+        "tags": [
+          "dealerships"
+        ]
+      }
+    },
+    "/dealerships/{dealershipId}/services": {
+      "get": {
+        "operationId": "DealershipsController_services",
+        "parameters": [
+          {
+            "name": "dealershipId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Active services offered by a dealership",
+        "tags": [
+          "dealerships"
+        ]
+      }
+    },
+    "/dealerships/{dealershipId}/technicians": {
+      "get": {
+        "operationId": "DealershipsController_technicians",
+        "parameters": [
+          {
+            "name": "dealershipId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "serviceId",
+            "required": false,
+            "in": "query",
+            "description": "Only technicians qualified for this service",
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Active technicians, optionally only those qualified for a service",
+        "tags": [
+          "dealerships"
+        ]
+      }
+    },
+    "/me/vehicles": {
+      "get": {
+        "operationId": "MeController_vehicles",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Vehicles associated with the authenticated customer",
+        "tags": [
+          "me"
+        ]
+      },
+      "post": {
+        "operationId": "MeController_register",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RegisterVehicleRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Register a vehicle (or link an existing one by VIN) to the authenticated customer",
+        "tags": [
+          "me"
+        ]
+      }
+    },
+    "/dealerships/{dealershipId}/availability": {
+      "get": {
+        "operationId": "AppointmentsController_searchAvailability",
+        "parameters": [
+          {
+            "name": "dealershipId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "serviceId",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "name": "date",
+            "required": true,
+            "in": "query",
+            "description": "Local date in the dealership timezone",
+            "schema": {
+              "example": "2026-12-01",
+              "type": "string"
+            }
+          },
+          {
+            "name": "technicianId",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Indicative available slots for a service on a local date (FR-006)",
+        "tags": [
+          "appointments"
+        ]
+      }
+    },
+    "/appointments": {
+      "post": {
+        "operationId": "AppointmentsController_create",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateAppointmentRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Appointment created with status Scheduled"
+          },
+          "409": {
+            "description": "TECHNICIAN_UNAVAILABLE | NO_TECHNICIAN_AVAILABLE | NO_SERVICE_BAY_AVAILABLE | VEHICLE_ALREADY_BOOKED"
+          },
+          "422": {
+            "description": "Business rule violated (see error.code)"
+          },
+          "429": {
+            "description": "TOO_MANY_REQUESTS: booking rate limit per customer exceeded (see Retry-After)"
+          },
+          "503": {
+            "description": "SERVICE_UNAVAILABLE: database busy or timed out; safe to retry (see Retry-After)"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Book an appointment (FR-007). The service bay, and the technician if none is chosen, are assigned automatically",
+        "tags": [
+          "appointments"
+        ]
+      }
+    },
+    "/appointments/{appointmentId}": {
+      "get": {
+        "operationId": "AppointmentsController_get",
+        "parameters": [
+          {
+            "name": "appointmentId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Appointment details (booking customer or dealership staff)",
+        "tags": [
+          "appointments"
+        ]
+      }
+    },
+    "/appointments/{appointmentId}/check-in": {
+      "post": {
+        "operationId": "AppointmentsController_checkIn",
+        "parameters": [
+          {
+            "name": "appointmentId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Scheduled -> Checked-in, from start-60min until start+30min (BR-013a)",
+        "tags": [
+          "appointments"
+        ]
+      }
+    },
+    "/appointments/{appointmentId}/complete": {
+      "post": {
+        "operationId": "AppointmentsController_complete",
+        "parameters": [
+          {
+            "name": "appointmentId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Checked-in -> Completed",
+        "tags": [
+          "appointments"
+        ]
+      }
+    },
+    "/appointments/{appointmentId}/cancel": {
+      "post": {
+        "operationId": "AppointmentsController_cancel",
+        "parameters": [
+          {
+            "name": "appointmentId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Scheduled -> Cancelled (booking customer or dealership staff)",
+        "tags": [
+          "appointments"
+        ]
+      }
+    },
+    "/vehicles/{vehicleId}/service-history": {
+      "get": {
+        "operationId": "AppointmentsController_history",
+        "parameters": [
+          {
+            "name": "vehicleId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Service history of a vehicle (FR-010)",
+        "tags": [
+          "appointments"
+        ]
+      }
+    }
+  },
+  "info": {
+    "title": "Keyloop Unified Service Scheduler",
+    "description": "Appointment booking API (Scenario A). See docs/system-design.md.",
+    "version": "1.0.0",
+    "contact": {}
+  },
+  "tags": [],
+  "servers": [],
+  "components": {
+    "securitySchemes": {
+      "bearer": {
+        "scheme": "bearer",
+        "bearerFormat": "JWT",
+        "type": "http"
+      }
+    },
+    "schemas": {
+      "DevTokenRequest": {
+        "type": "object",
+        "properties": {
+          "role": {
+            "type": "string",
+            "enum": [
+              "customer",
+              "staff"
+            ]
+          },
+          "subjectId": {
+            "type": "string",
+            "description": "Customer id (customer role) or staff member id (staff role)",
+            "format": "uuid"
+          },
+          "dealershipId": {
+            "type": "string",
+            "description": "Required for staff",
+            "format": "uuid"
+          }
+        },
+        "required": [
+          "role",
+          "subjectId"
+        ]
+      },
+      "RegisterVehicleRequest": {
+        "type": "object",
+        "properties": {
+          "vin": {
+            "type": "string",
+            "example": "1FTBR1C80MKA00001",
+            "description": "17-character VIN (preferred identifier)"
+          },
+          "make": {
+            "type": "string",
+            "example": "Ford"
+          },
+          "model": {
+            "type": "string",
+            "example": "Ranger"
+          },
+          "modelYear": {
+            "type": "number",
+            "example": 2023
+          },
+          "variant": {
+            "type": "string"
+          },
+          "engine": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "make",
+          "model",
+          "modelYear"
+        ]
+      },
+      "CreateAppointmentRequest": {
+        "type": "object",
+        "properties": {
+          "dealershipId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "vehicleId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "A vehicle associated with the authenticated customer"
+          },
+          "serviceId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "A service offered by the dealership"
+          },
+          "technicianId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Preferred qualified technician. Omit it to let the system assign the least-loaded free one (BR-010a)."
+          },
+          "startAt": {
+            "type": "string",
+            "example": "2026-12-01T09:00:00Z",
+            "description": "ISO-8601 instant with offset, on a local 30-minute boundary"
+          }
+        },
+        "required": [
+          "dealershipId",
+          "vehicleId",
+          "serviceId",
+          "startAt"
+        ]
+      }
+    }
+  }
+}
